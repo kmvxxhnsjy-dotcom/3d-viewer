@@ -12,6 +12,7 @@ import { guess, GROUPS, FORMATS } from '/src/formats.js';
 
 const ROW_HEIGHT = 30;
 const OVERSCAN = 8;
+const MAX_VISIBLE_ROWS = 200;
 
 const el = (id) => document.getElementById(id);
 
@@ -34,6 +35,11 @@ const dom = {
   filterFormat: el('filter-format'),
   filterFolder: el('filter-folder'),
   filterCollection: el('filter-collection'),
+  filterBucket: el('filter-bucket'),
+  filterNote: el('filter-note'),
+  bucketGroup: el('filters-bucket-group'),
+  noteGroup: el('filters-note-group'),
+  bulkRemove: el('btn-bulk-remove'),
   listCount: el('list-count'),
   listScroll: el('list-scroll'),
   listSizer: el('list-sizer'),
@@ -51,10 +57,22 @@ const dom = {
   detailNotice: el('detail-notice'),
   detailDupes: el('detail-dupes'),
   detailNote: el('detail-note'),
+  renameBtn: el('btn-rename'),
+  renameForm: el('rename-form'),
+  renameInput: el('rename-input'),
   keep: el('btn-keep'),
   remove: el('btn-remove'),
   clear: el('btn-clear'),
   toasts: el('toasts'),
+  picker: el('picker'),
+  pickerForm: el('picker-form'),
+  pickerPath: el('picker-path'),
+  pickerOpen: el('picker-open'),
+  pickerError: el('picker-error'),
+  pickerList: el('picker-list'),
+  pickerHere: el('picker-here'),
+  pickerUp: el('picker-up'),
+  pickerHome: el('picker-home'),
 };
 
 const state = {
@@ -74,8 +92,11 @@ const state = {
     format: new Set(),
     folder: new Set(),
     collection: new Set(),
+    bucket: new Set(),
+    note: new Set(),
     search: '',
   },
+  hasManifest: false,
   sort: 'path',
   undo: [],
   rowPool: [],
@@ -95,21 +116,133 @@ init();
 async function init() {
   try {
     const library = await api('/api/library');
-    adoptLibrary(library);
     dom.boot.hidden = true;
-    dom.app.hidden = false;
-    bindEvents();
-    applyFilters();
-    if (state.filtered.length) select(state.filtered[0].path, { open: true });
+
+    // Started without a folder (a bare `npm start`) — ask for one.
+    if (!library.configured) {
+      await showPicker(library.home);
+      return;
+    }
+    startWorkspace(library);
   } catch (err) {
     dom.boot.classList.add('boot--error');
     dom.bootMessage.textContent = `Could not load the library: ${err.message}`;
   }
 }
 
+let workspaceStarted = false;
+
+function startWorkspace(library) {
+  dom.picker.hidden = true;
+  adoptLibrary(library);
+  dom.app.hidden = false;
+  if (!workspaceStarted) {
+    bindEvents();
+    workspaceStarted = true;
+  }
+  applyFilters();
+  if (state.filtered.length) select(state.filtered[0].path, { open: true });
+}
+
+/* ---------------------------------------------------------- folder picker */
+
+async function showPicker(startAt) {
+  dom.picker.hidden = false;
+  bindPickerEvents();
+  await browseTo(startAt);
+  dom.pickerPath.focus();
+}
+
+let pickerBound = false;
+
+function bindPickerEvents() {
+  if (pickerBound) return;
+  pickerBound = true;
+
+  dom.pickerForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    openFolder(dom.pickerPath.value.trim());
+  });
+  dom.pickerUp.addEventListener('click', () => {
+    if (dom.pickerUp.dataset.target) browseTo(dom.pickerUp.dataset.target);
+  });
+  dom.pickerHome.addEventListener('click', () => {
+    if (dom.pickerHome.dataset.target) browseTo(dom.pickerHome.dataset.target);
+  });
+}
+
+async function browseTo(target) {
+  try {
+    const result = await api(`/api/browse?path=${encodeURIComponent(target ?? '')}`);
+    dom.pickerHere.textContent = result.path;
+    dom.pickerHere.title = result.path;
+    dom.pickerPath.value = result.path;
+
+    dom.pickerUp.dataset.target = result.parent ?? '';
+    dom.pickerUp.disabled = !result.parent;
+    dom.pickerHome.dataset.target = result.home ?? '';
+
+    if (result.entries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'picker__empty';
+      empty.textContent = 'No subfolders here. Press Open to use this folder.';
+      dom.pickerList.replaceChildren(empty);
+      return;
+    }
+
+    dom.pickerList.replaceChildren(
+      ...result.entries.map((entry) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'picker__item';
+        button.textContent = entry.name;
+        button.title = entry.path;
+        // Single click descends; double click commits, matching a file dialog.
+        button.addEventListener('click', () => browseTo(entry.path));
+        button.addEventListener('dblclick', () => openFolder(entry.path));
+        return button;
+      })
+    );
+  } catch (err) {
+    showPickerError(err.message);
+  }
+}
+
+async function openFolder(target) {
+  if (!target) return showPickerError('Enter or choose a folder first.');
+  dom.pickerOpen.disabled = true;
+  dom.pickerOpen.textContent = 'Scanning…';
+  showPickerError(null);
+  try {
+    const library = await api('/api/open', { path: target });
+    // Switching libraries mid-session: reload so no state from the previous
+    // one (selection, undo stack, filters) can leak into the new one.
+    if (workspaceStarted && library.root !== state.root) {
+      window.location.reload();
+      return;
+    }
+    state.root = library.root;
+    startWorkspace(library);
+  } catch (err) {
+    showPickerError(err.message);
+  } finally {
+    dom.pickerOpen.disabled = false;
+    dom.pickerOpen.textContent = 'Open';
+  }
+}
+
+function showPickerError(message) {
+  dom.pickerError.hidden = !message;
+  if (message) dom.pickerError.textContent = message;
+}
+
 function adoptLibrary(library) {
   dom.root.textContent = library.root;
-  dom.root.title = library.root;
+  dom.root.title = `${library.root}\n\nClick to open a different folder`;
+  state.root = library.root;
+  state.hasManifest = Boolean(library.manifest);
+  dom.bucketGroup.hidden = !state.hasManifest;
+  dom.noteGroup.hidden = !state.hasManifest;
   Object.assign(state, {
     decisions: library.state.decisions ?? {},
     opened: library.state.opened ?? {},
@@ -194,6 +327,12 @@ function matches(asset, filters, { skip = null } = {}) {
   if (skip !== 'collection' && filters.collection.size) {
     if (!filters.collection.has(asset.meta?.collection ?? '—')) return false;
   }
+  if (skip !== 'bucket' && filters.bucket.size && !filters.bucket.has(asset.manifest?.bucket ?? '—')) {
+    return false;
+  }
+  if (skip !== 'note' && filters.note.size && !filters.note.has(asset.manifest?.note ?? '—')) {
+    return false;
+  }
   if (filters.search && !asset.haystack.includes(filters.search)) return false;
   return true;
 }
@@ -238,6 +377,11 @@ function renderFacets() {
     state.opened[asset.path] ? 'viewed' : 'unviewed',
   ]);
   renderChips(dom.filterGroup, GROUP_OPTIONS, 'group', (asset) => [asset.format.group]);
+
+  if (state.hasManifest) {
+    renderFacetList(dom.filterBucket, 'bucket', (a) => a.manifest?.bucket ?? '—', (id) => id);
+    renderFacetList(dom.filterNote, 'note', (a) => a.manifest?.note ?? '—', (id) => id);
+  }
 
   renderFacetList(dom.filterFormat, 'format', (asset) => asset.format.id, (id) => FORMATS[id]?.label ?? id);
   renderFacetList(dom.filterFolder, 'folder', (asset) => asset.topFolder, (id) => id || '(root)');
@@ -325,7 +469,18 @@ function renderRows() {
   const viewport = dom.listScroll.clientHeight;
   const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
   const last = Math.min(state.filtered.length, Math.ceil((scrollTop + viewport) / ROW_HEIGHT) + OVERSCAN);
-  const needed = Math.max(0, last - first);
+
+  // Hard ceiling. No viewport is 200 rows tall, so exceeding this means the
+  // scroller lost its height constraint — render a screenful rather than
+  // materialising the whole library.
+  let needed = Math.max(0, last - first);
+  if (needed > MAX_VISIBLE_ROWS) {
+    console.warn(
+      `[list] viewport reported ${viewport}px, asking for ${needed} rows — ` +
+        'the scroll container has lost its height constraint'
+    );
+    needed = MAX_VISIBLE_ROWS;
+  }
 
   while (state.rowPool.length < needed) {
     const row = createRow();
@@ -401,6 +556,16 @@ function updateCounts() {
     state.filtered.length === total
       ? `${total.toLocaleString()} files`
       : `${state.filtered.length.toLocaleString()} of ${total.toLocaleString()}`;
+
+  // Bulk removal is offered only for a genuinely narrowed selection — never
+  // for "everything", which would be a catastrophic mis-click.
+  const undecided = state.filtered.filter((a) => statusOf(a) === 'undecided');
+  const narrowed = state.filtered.length < total && undecided.length > 1;
+  dom.bulkRemove.hidden = !narrowed;
+  if (narrowed) {
+    dom.bulkRemove.textContent = `Remove all ${undecided.length.toLocaleString()}`;
+    dom.bulkRemove.title = `Move these ${undecided.length.toLocaleString()} undecided files to _DELETE/`;
+  }
 }
 
 /* -------------------------------------------------------------- selection */
@@ -408,6 +573,9 @@ function updateCounts() {
 async function select(path, { open = false } = {}) {
   const asset = state.byPath.get(path);
   if (!asset) return;
+  // Moving to another file abandons an in-progress rename rather than
+  // silently applying it to the wrong asset.
+  if (!dom.renameForm.hidden && path !== state.selected) cancelRename();
   state.selected = path;
   renderRows();
   scrollSelectedIntoView();
@@ -488,6 +656,9 @@ function renderInspector(asset, { detected = null, notice = null } = {}) {
   }
   if (detected && asset.format.id !== detected.id) {
     badges.push([`catalog said ${asset.format.label}`, 'badge--warn']);
+  }
+  if (asset.manifest?.bucket) {
+    badges.push([asset.manifest.bucket, asset.manifest.bucket.startsWith('_') ? 'badge--warn' : '']);
   }
 
   dom.detailBadges.replaceChildren(
@@ -581,6 +752,88 @@ function updateVerdictButtons(status) {
   dom.clear.disabled = status === 'undecided';
 }
 
+/* ----------------------------------------------------------------- rename */
+
+function startRename() {
+  const asset = state.byPath.get(state.selected);
+  if (!asset) return;
+
+  dom.renameForm.hidden = false;
+  dom.renameInput.value = asset.name;
+  dom.renameInput.focus();
+
+  // Preselect the stem so typing replaces the name but keeps the extension —
+  // the extension is load-bearing here, since it feeds format detection.
+  const dot = asset.name.lastIndexOf('.');
+  dom.renameInput.setSelectionRange(0, dot > 0 ? dot : asset.name.length);
+}
+
+function cancelRename() {
+  dom.renameForm.hidden = true;
+  dom.renameInput.value = '';
+  dom.listScroll.focus();
+}
+
+async function commitRename() {
+  const asset = state.byPath.get(state.selected);
+  const name = dom.renameInput.value.trim();
+  if (!asset || !name) return cancelRename();
+  if (name === asset.name) return cancelRename();
+
+  try {
+    const result = await api('/api/rename', { path: asset.path, name });
+    cancelRename();
+    if (result.unchanged) return;
+
+    applyRename(asset, result.to, result.name);
+    if (result.collided) {
+      toast(`That name was taken — saved as ${result.name}`);
+    } else {
+      toast(`Renamed to ${result.name}`);
+    }
+  } catch (err) {
+    toast(`Rename failed: ${err.message}`, { error: true });
+    dom.renameInput.focus();
+  }
+}
+
+/** Re-key the client-side index so the list, filters and state stay consistent. */
+function applyRename(asset, newPath, newName) {
+  const oldPath = asset.path;
+  state.byPath.delete(oldPath);
+
+  asset.path = newPath;
+  asset.name = newName;
+  asset.ext = newName.includes('.') ? newName.split('.').pop().toLowerCase() : '';
+  asset.format = guess(newName, asset.meta?.format);
+  asset.haystack = [
+    newPath,
+    asset.meta?.category ?? '',
+    asset.meta?.collection ?? '',
+    asset.meta?.sourcePath ?? '',
+    asset.format.label,
+  ]
+    .join(' ')
+    .toLowerCase();
+  state.byPath.set(newPath, asset);
+
+  for (const table of [state.decisions, state.opened, state.notes, state.moves]) {
+    if (Object.prototype.hasOwnProperty.call(table, oldPath)) {
+      table[newPath] = table[oldPath];
+      delete table[oldPath];
+    }
+  }
+
+  // Any pending undo entries still point at the old path.
+  for (const batch of state.undo) {
+    for (const entry of batch) if (entry.path === oldPath) entry.path = newPath;
+  }
+
+  state.selected = newPath;
+  applyFilters();
+  renderInspector(asset);
+}
+
 /* -------------------------------------------------------------- decisions */
 
 async function decide(decision) {
@@ -593,7 +846,7 @@ async function decide(decision) {
   try {
     const result = await api('/api/decide', { path: asset.path, decision });
     recordDecision(asset.path, result);
-    state.undo.push({ path: asset.path, previous });
+    state.undo.push([{ path: asset.path, previous }]);
 
     afterDecision(asset, decision);
   } catch (err) {
@@ -608,13 +861,17 @@ async function decideMany(assets, decision) {
   try {
     const { results, errors } = await api('/api/decide-bulk', { paths, decision });
     for (const result of results) recordDecision(result.path, result);
-    state.undo.push(...previous.filter((p) => results.some((r) => r.path === p.path)));
+
+    const applied = new Set(results.map((r) => r.path));
+    const batch = previous.filter((p) => applied.has(p.path));
+    if (batch.length) state.undo.push(batch);
 
     refreshAfterBulk();
     if (errors.length) {
       toast(`${results.length} updated, ${errors.length} failed`, { error: true });
+      console.warn('[bulk] failures:', errors);
     } else {
-      toast(`${results.length} files marked ${decision}`, { undo: true });
+      toast(`${results.length.toLocaleString()} files marked ${decision}`, { undo: true });
     }
   } catch (err) {
     toast(`Bulk update failed: ${err.message}`, { error: true });
@@ -658,18 +915,37 @@ function refreshAfterBulk() {
   }
 }
 
+/**
+ * Undo one batch. A single keystroke pushes a batch of one, so this reverses
+ * either the last keypress or an entire bulk action — whichever came last.
+ */
 async function undoLast() {
-  const entry = state.undo.pop();
-  if (!entry) {
+  const batch = state.undo.pop();
+  if (!batch || batch.length === 0) {
     toast('Nothing to undo');
     return;
   }
+
+  // Entries in a batch can have different prior verdicts; restore each group.
+  const groups = new Map();
+  for (const { path, previous } of batch) {
+    const key = previous ?? 'null';
+    if (!groups.has(key)) groups.set(key, { decision: previous, paths: [] });
+    groups.get(key).paths.push(path);
+  }
+
   try {
-    const result = await api('/api/decide', { path: entry.path, decision: entry.previous });
-    recordDecision(entry.path, result);
+    for (const { decision, paths } of groups.values()) {
+      const { results } = await api('/api/decide-bulk', { paths, decision });
+      for (const result of results) recordDecision(result.path, result);
+    }
     refreshAfterBulk();
-    select(entry.path);
-    toast(`Undid ${entry.path.split('/').pop()}`);
+    if (batch.length === 1) {
+      select(batch[0].path);
+      toast(`Undid ${batch[0].path.split('/').pop()}`);
+    } else {
+      toast(`Undid ${batch.length.toLocaleString()} files`);
+    }
   } catch (err) {
     toast(`Undo failed: ${err.message}`, { error: true });
   }
@@ -694,6 +970,24 @@ function bindEvents() {
   dom.keep.addEventListener('click', () => decide('keep'));
   dom.remove.addEventListener('click', () => decide('remove'));
   dom.clear.addEventListener('click', () => decide(null));
+
+  dom.renameBtn.addEventListener('click', () => {
+    if (dom.renameForm.hidden) startRename();
+    else cancelRename();
+  });
+
+  dom.renameForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    commitRename();
+  });
+
+  dom.renameInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelRename();
+    }
+  });
 
   dom.detailNote.addEventListener('change', async () => {
     const path = state.selected;
@@ -722,6 +1016,28 @@ function bindEvents() {
     }
   });
 
+  dom.bulkRemove.addEventListener('click', async () => {
+    const targets = state.filtered.filter((a) => statusOf(a) === 'undecided');
+    if (targets.length === 0) return;
+    const confirmed = window.confirm(
+      `Move ${targets.length.toLocaleString()} files to _DELETE/?\n\n` +
+        'They keep their folder structure and can be restored with Undo or by ' +
+        'clearing each decision. Nothing is deleted from disk.'
+    );
+    if (!confirmed) return;
+    dom.bulkRemove.disabled = true;
+    try {
+      await decideMany(targets, 'remove');
+    } finally {
+      dom.bulkRemove.disabled = false;
+    }
+  });
+
+  dom.root.addEventListener('click', () => {
+    dom.app.hidden = true;
+    showPicker(state.root);
+  });
+
   dom.shortcutsBtn.addEventListener('click', () => dom.shortcuts.showModal());
   dom.shortcutsClose.addEventListener('click', () => dom.shortcuts.close());
 
@@ -736,7 +1052,16 @@ function onKeyDown(event) {
 
   if (event.key === 'Escape') {
     if (dom.shortcuts.open) dom.shortcuts.close();
+    else if (!dom.renameForm.hidden) cancelRename();
     else if (typing) event.target.blur();
+    return;
+  }
+
+  // F2 reaches the rename box even from the search field, matching every file
+  // manager; everything else defers while the user is typing.
+  if (event.key === 'F2') {
+    event.preventDefault();
+    startRename();
     return;
   }
 

@@ -3,6 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Library, HttpError, directoryExists, DELETE_DIR } from './library.js';
 
@@ -28,11 +29,12 @@ function parseArgs(argv) {
 
 const opts = parseArgs(process.argv.slice(2));
 
-if (opts.help || !opts.root) {
+if (opts.help) {
   console.log(`
   Asset Library Manager — preview a local asset library and triage it.
 
-    npm start -- <library-folder> [options]
+    npm start                        then pick the folder in the browser
+    npm start -- <library-folder>    open a folder straight away
     node server/index.js <library-folder> [options]
 
   Options
@@ -44,22 +46,43 @@ if (opts.help || !opts.root) {
   original subfolder structure. Nothing is ever deleted from disk, and every
   removal can be undone from the UI.
 `);
-  process.exit(opts.help ? 0 : 1);
-}
-
-if (!directoryExists(opts.root)) {
-  console.error(`error: not a directory: ${opts.root}`);
-  process.exit(1);
+  process.exit(0);
 }
 
 /* ---------------------------------------------------------------- library */
 
-const library = new Library(opts.root);
-await library.loadState();
-console.log(`[library] scanning ${library.root} ...`);
-const t0 = Date.now();
-await library.scan();
-console.log(`[library] ${library.assets.length} files in ${Date.now() - t0}ms`);
+/**
+ * The library is chosen either on the command line or, when the server is
+ * started bare (`npm start` with no arguments, as most run-scripts do), from
+ * the folder picker in the browser.
+ */
+let library = null;
+
+async function openLibrary(root) {
+  if (!directoryExists(root)) throw new HttpError(400, `not a directory: ${root}`);
+  const next = new Library(root);
+  await next.loadState();
+  console.log(`[library] scanning ${next.root} ...`);
+  const t0 = Date.now();
+  await next.scan();
+  console.log(`[library] ${next.assets.length} files in ${Date.now() - t0}ms`);
+  library = next;
+  return library;
+}
+
+function requireLibrary() {
+  if (!library) throw new HttpError(409, 'no library is open — choose a folder first');
+  return library;
+}
+
+if (opts.root) {
+  try {
+    await openLibrary(opts.root);
+  } catch (err) {
+    console.error(`error: ${err.message}`);
+    process.exit(1);
+  }
+}
 
 /* ------------------------------------------------------------------ mime */
 
@@ -180,21 +203,65 @@ function serveLibraryFile(req, res, abs, size) {
 
 /* ------------------------------------------------------------------ routes */
 
+function libraryPayload() {
+  return {
+    configured: true,
+    root: library.root,
+    deleteDir: DELETE_DIR,
+    count: library.assets.length,
+    catalog: library.catalog
+      ? { counts: library.catalog.counts ?? null, formats: library.catalog.formats ?? null }
+      : null,
+    manifest: library.manifestName
+      ? { name: library.manifestName, buckets: library.manifestBuckets ?? {} }
+      : null,
+    assets: library.assets,
+    state: library.state,
+  };
+}
+
+/** Directories only, sorted, hidden entries omitted — enough to find a folder. */
+async function listDirectories(target) {
+  const abs = path.resolve(target && target.length ? target : os.homedir());
+  const entries = await fsp.readdir(abs, { withFileTypes: true });
+  const dirs = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    dirs.push({ name: entry.name, path: path.join(abs, entry.name) });
+  }
+  dirs.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+
+  const parent = path.dirname(abs);
+  return { path: abs, parent: parent === abs ? null : parent, home: os.homedir(), entries: dirs };
+}
+
 async function handleApi(req, res, url) {
   const route = url.pathname.slice('/api/'.length);
 
-  if (req.method === 'GET' && route === 'library') {
-    return sendJson(res, 200, {
-      root: library.root,
-      deleteDir: DELETE_DIR,
-      count: library.assets.length,
-      catalog: library.catalog
-        ? { counts: library.catalog.counts ?? null, formats: library.catalog.formats ?? null }
-        : null,
-      assets: library.assets,
-      state: library.state,
-    });
+  if (req.method === 'GET' && route === 'browse') {
+    try {
+      return sendJson(res, 200, await listDirectories(url.searchParams.get('path')));
+    } catch (err) {
+      throw new HttpError(400, `cannot read that folder: ${err.message}`);
+    }
   }
+
+  if (req.method === 'POST' && route === 'open') {
+    const { path: target } = await readBody(req);
+    if (typeof target !== 'string' || !target.trim()) {
+      throw new HttpError(400, 'a folder path is required');
+    }
+    await openLibrary(target.trim());
+    return sendJson(res, 200, libraryPayload());
+  }
+
+  if (req.method === 'GET' && route === 'library') {
+    if (!library) return sendJson(res, 200, { configured: false, home: os.homedir() });
+    return sendJson(res, 200, libraryPayload());
+  }
+
+  // Everything past this point operates on an open library.
+  requireLibrary();
 
   if (req.method === 'POST' && route === 'rescan') {
     await library.scan();
@@ -228,6 +295,11 @@ async function handleApi(req, res, url) {
       }
     }
     return sendJson(res, 200, { results, errors });
+  }
+
+  if (req.method === 'POST' && route === 'rename') {
+    const { path: p, name } = await readBody(req);
+    return sendJson(res, 200, await library.rename(p, name));
   }
 
   if (req.method === 'POST' && route === 'note') {
@@ -282,22 +354,51 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(
+      `\nerror: port ${opts.port} is already in use.\n` +
+        `Something else is on it — most likely another copy of this server.\n\n` +
+        `  Use a different port:  npm start -- --port ${opts.port + 1}\n`
+    );
+  } else if (err.code === 'EACCES') {
+    console.error(`\nerror: not allowed to bind ${opts.host}:${opts.port}.\n`);
+  } else {
+    console.error(`\nerror: ${err.message}\n`);
+  }
+  process.exit(1);
+});
+
 server.listen(opts.port, opts.host, () => {
   const bold = opts.open ? '\x1b[1m' : '';
   const reset = opts.open ? '\x1b[0m' : '';
-  console.log(`
+  const where = `${bold}http://${opts.host}:${opts.port}${reset}`;
+
+  if (library) {
+    console.log(`
   ${bold}Asset Library Manager${reset}
   library   ${library.root}
   files     ${library.assets.length}
   removals  ${library.root}/${DELETE_DIR}
-  open      ${bold}http://${opts.host}:${opts.port}${reset}
+  open      ${where}
 `);
+  } else {
+    console.log(`
+  ${bold}Asset Library Manager${reset}
+  open      ${where}
+  then      choose your asset folder in the browser
+
+  (or restart with:  npm start -- /path/to/your/library)
+`);
+  }
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, async () => {
-    console.log('\n[state] flushing decisions ...');
-    await library.close().catch((err) => console.error(err.message));
+    if (library) {
+      console.log('\n[state] flushing decisions ...');
+      await library.close().catch((err) => console.error(err.message));
+    }
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 500).unref();
   });

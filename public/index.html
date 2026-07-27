@@ -23,7 +23,7 @@
       <header class="topbar">
         <div class="topbar__brand">
           <span class="topbar__title">Asset Library</span>
-          <span class="topbar__root" id="library-root" title=""></span>
+          <button type="button" class="topbar__root" id="library-root" title="Change folder"></button>
         </div>
 
         <div class="topbar__search">
@@ -66,6 +66,14 @@
             <h2 class="filters__title">Type</h2>
             <div class="chips" id="filter-group"></div>
           </section>
+          <section class="filters__group" id="filters-bucket-group" hidden>
+            <h2 class="filters__title">Manifest bucket</h2>
+            <div class="facet" id="filter-bucket"></div>
+          </section>
+          <section class="filters__group" id="filters-note-group" hidden>
+            <h2 class="filters__title">Manifest note</h2>
+            <div class="facet" id="filter-note"></div>
+          </section>
           <section class="filters__group">
             <h2 class="filters__title" id="facet-title-format">Format</h2>
             <div class="facet" id="filter-format"></div>
@@ -85,6 +93,7 @@
         <div class="list__head">
           <span id="list-count" class="list__count"></span>
           <div class="list__tools">
+            <button type="button" id="btn-bulk-remove" class="btn btn--bulk" hidden></button>
             <label class="toggle">
               <input type="checkbox" id="opt-advance" checked />
               <span>Auto-advance</span>
@@ -114,7 +123,25 @@
 
       <section class="inspector">
         <div class="inspector__scroll">
-          <h2 class="inspector__name" id="detail-name">No file selected</h2>
+          <div class="inspector__nameRow">
+            <h2 class="inspector__name" id="detail-name">No file selected</h2>
+            <button type="button" class="btn btn--icon" id="btn-rename" title="Rename (F2)" aria-label="Rename">
+              ✎
+            </button>
+          </div>
+          <form class="rename" id="rename-form" hidden>
+            <input
+              type="text"
+              id="rename-input"
+              class="rename__input"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="New filename"
+            />
+            <div class="rename__hint">
+              <kbd>Enter</kbd> rename · <kbd>Esc</kbd> cancel
+            </div>
+          </form>
           <p class="inspector__path" id="detail-path"></p>
           <div class="badges" id="detail-badges"></div>
           <dl class="facts" id="detail-facts"></dl>
@@ -147,6 +174,43 @@
       </div>
     </div>
 
+    <div class="picker" id="picker" hidden>
+      <div class="picker__panel">
+        <h1 class="picker__title">Choose your asset folder</h1>
+        <p class="picker__lede">
+          Pick the folder holding your assets — the one with your subfolders inside it.
+          Nothing is moved or changed until you decide to remove a file.
+        </p>
+
+        <form class="picker__form" id="picker-form">
+          <input
+            type="text"
+            id="picker-path"
+            class="picker__input"
+            placeholder="/Users/you/Downloads/Extracted copy"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button type="submit" class="btn btn--primary" id="picker-open">Open</button>
+        </form>
+
+        <p class="picker__error" id="picker-error" hidden></p>
+
+        <div class="picker__browser">
+          <div class="picker__crumbs">
+            <button type="button" class="btn btn--ghost btn--small" id="picker-up">↑ Up</button>
+            <button type="button" class="btn btn--ghost btn--small" id="picker-home">Home</button>
+            <span class="picker__here" id="picker-here"></span>
+          </div>
+          <div class="picker__list" id="picker-list"></div>
+        </div>
+
+        <p class="picker__hint">
+          Double-click a folder to open it as your library, or single-click to look inside.
+        </p>
+      </div>
+    </div>
+
     <dialog class="shortcuts" id="shortcuts">
       <h2>Keyboard</h2>
       <table>
@@ -156,6 +220,7 @@
           <tr><td><kbd>K</kbd></td><td>Keep</td></tr>
           <tr><td><kbd>X</kbd> <kbd>Del</kbd></td><td>Remove — moves to <code>_DELETE/</code></td></tr>
           <tr><td><kbd>U</kbd></td><td>Undecide (restores a removed file)</td></tr>
+          <tr><td><kbd>F2</kbd></td><td>Rename the selected file on disk</td></tr>
           <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Undo the last decision</td></tr>
           <tr><td><kbd>N</kbd></td><td>Jump to the next undecided file</td></tr>
           <tr><td><kbd>/</kbd></td><td>Focus search</td></tr>

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
+import { parseCsv } from '../src/csv.js';
 
 export const DELETE_DIR = '_DELETE';
 export const STATE_DIR = '.asset-triage';
@@ -160,11 +161,12 @@ export class Library {
 
     this.catalog = await this.loadCatalog();
     if (this.catalog) this.mergeCatalog(assets);
+    await this.loadManifest(assets);
 
-    // The catalog describes the library; it isn't part of what gets triaged.
-    this.assets = this.catalogName
-      ? assets.filter((a) => a.path !== this.catalogName)
-      : assets;
+    // The catalog and manifest describe the library; they aren't themselves
+    // part of what gets triaged.
+    const sidecars = new Set([this.catalogName, this.manifestName].filter(Boolean));
+    this.assets = sidecars.size ? assets.filter((a) => !sidecars.has(a.path)) : assets;
     return this.assets;
   }
 
@@ -224,28 +226,59 @@ export class Library {
   }
 
   mergeCatalog(assets) {
+    const norm = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
+
+    // A catalog may describe the library either as it is on disk or as it is
+    // planned to be reorganised. `path` is the planned location and
+    // `source_path` is where the file actually sits, so both are exact keys —
+    // index them separately and prefer whichever the scan matches.
     const byPath = new Map();
+    const bySourcePath = new Map();
     for (const record of this.catalog.assets) {
-      if (record?.path) byPath.set(String(record.path).replace(/\\/g, '/'), record);
+      if (record?.path) byPath.set(norm(record.path), record);
+      if (record?.source_path) bySourcePath.set(norm(record.source_path), record);
     }
-    // Fall back to matching on filename when the tree was reorganised after
-    // the catalog was generated. Only unambiguous names are used.
+
+    // Pass one: exact matches only. A catalog record describes exactly one
+    // file, so each is claimed at most once.
+    const claimed = new Set();
+    const matched = new Map();
+    let exact = 0;
+    let viaSource = 0;
+    for (const asset of assets) {
+      const record = byPath.get(asset.path) ?? bySourcePath.get(asset.path);
+      if (!record || claimed.has(record)) continue;
+      claimed.add(record);
+      matched.set(asset, record);
+      if (byPath.get(asset.path) === record) exact++;
+      else viaSource++;
+    }
+
+    // Pass two: for anything still unmatched, fall back to filename — but only
+    // against records no exact match already claimed, and only when the name is
+    // unambiguous. Without this, a leftover file would inherit the metadata of
+    // an unrelated file that merely shares its name.
     const byName = new Map();
-    for (const [p, record] of byPath) {
-      const base = p.split('/').pop().toLowerCase();
+    for (const record of this.catalog.assets) {
+      if (claimed.has(record)) continue;
+      const base = norm(record.source_path ?? record.path ?? '').split('/').pop().toLowerCase();
+      if (!base) continue;
       if (byName.has(base)) byName.set(base, null);
       else byName.set(base, record);
     }
 
-    let exact = 0;
     let fuzzy = 0;
     for (const asset of assets) {
-      let record = byPath.get(asset.path);
-      if (record) exact++;
-      else {
-        record = byName.get(asset.name.toLowerCase()) || null;
-        if (record) fuzzy++;
-      }
+      if (matched.has(asset)) continue;
+      const record = byName.get(asset.name.toLowerCase());
+      if (!record || claimed.has(record)) continue;
+      claimed.add(record);
+      matched.set(asset, record);
+      fuzzy++;
+    }
+
+    for (const asset of assets) {
+      const record = matched.get(asset);
       if (!record) continue;
       asset.meta = {
         kind: record.kind,
@@ -267,9 +300,61 @@ export class Library {
         qualityScore: record.quality_score,
         mergeRecommended: record.merge_recommended,
         renamed: record.renamed_from_original,
+        // The catalog's planned destination, when it differs from where the
+        // file sits now. Useful context when triaging a not-yet-sorted tree.
+        plannedPath: record.path && norm(record.path) !== asset.path ? norm(record.path) : null,
       };
     }
-    console.log(`[catalog] matched ${exact} by path, ${fuzzy} by filename`);
+    const unmatched = assets.length - exact - viaSource - fuzzy;
+    console.log(
+      `[catalog] matched ${exact} by path, ${viaSource} by source_path, ` +
+        `${fuzzy} by filename, ${unmatched} unmatched`
+    );
+  }
+
+  /**
+   * An optional `_MANIFEST.csv` classifies every file found during the original
+   * extraction — including the junk that never made it into the asset catalog.
+   * Its `src` column is the on-disk path, so it lines up with the scan directly.
+   */
+  async loadManifest(assets) {
+    let rows = null;
+    for (const name of ['_MANIFEST.csv', 'MANIFEST.csv']) {
+      try {
+        rows = parseCsv(await fs.readFile(path.join(this.root, name), 'utf8'));
+        this.manifestName = name;
+        break;
+      } catch (err) {
+        if (err.code !== 'ENOENT') console.warn(`[manifest] ${name}: ${err.message}`);
+      }
+    }
+    if (!rows || rows.length === 0) return;
+
+    const bySrc = new Map();
+    for (const row of rows) {
+      if (row.src) bySrc.set(String(row.src).replace(/\\/g, '/'), row);
+    }
+
+    let matched = 0;
+    const buckets = new Map();
+    for (const asset of assets) {
+      const row = bySrc.get(asset.path);
+      if (!row) continue;
+      matched++;
+      asset.manifest = {
+        bucket: row.bucket || null,
+        sub: row.sub || null,
+        note: row.note || null,
+        dest: row.dest || null,
+      };
+      buckets.set(row.bucket, (buckets.get(row.bucket) ?? 0) + 1);
+    }
+
+    this.manifestBuckets = Object.fromEntries(buckets);
+    console.log(
+      `[manifest] ${rows.length} rows from ${this.manifestName}, matched ${matched} files ` +
+        `(${[...buckets].map(([b, c]) => `${b}:${c}`).join(', ')})`
+    );
   }
 
   /* ------------------------------------------------------------ decisions */
@@ -357,6 +442,68 @@ export class Library {
     delete this.state.moves[relPath];
     await pruneEmptyDirs(path.dirname(from), this.deleteRoot);
     return { restoredTo: this.rel(target) };
+  }
+
+  /**
+   * Rename a file in place, keeping it in its current directory.
+   *
+   * Renaming has to carry the decision state with it: verdicts, view counts,
+   * notes and any quarantine record are all keyed by path, so they are re-keyed
+   * atomically here. A quarantined file is renamed where it sits inside
+   * `_DELETE/`, and its restore target picks up the new name too.
+   */
+  async rename(relPath, newName) {
+    const name = String(newName ?? '').trim();
+    if (!name) throw new HttpError(400, 'a new name is required');
+    if (name.length > 255) throw new HttpError(400, 'name is too long');
+    if (/[/\\\0]/.test(name)) throw new HttpError(400, 'name cannot contain slashes');
+    if (name === '.' || name === '..') throw new HttpError(400, 'invalid name');
+
+    const move = this.state.moves[relPath] ?? null;
+    const currentAbs = move
+      ? this.resolve(move.to, { allowDeleteDir: true })
+      : this.resolve(relPath);
+
+    try {
+      await fs.access(currentAbs);
+    } catch {
+      throw new HttpError(404, `file not found: ${move ? move.to : relPath}`);
+    }
+
+    if (path.basename(currentAbs) === name) return { from: relPath, to: relPath, unchanged: true };
+
+    const targetAbs = await uniquePath(path.join(path.dirname(currentAbs), name));
+    await moveFile(currentAbs, targetAbs);
+
+    // The logical path is always the un-quarantined one, so a removed file
+    // still restores to its original folder under its new name.
+    const finalName = path.basename(targetAbs);
+    const parent = path.posix.dirname(relPath);
+    const newPath = parent === '.' ? finalName : `${parent}/${finalName}`;
+
+    this.rekeyState(relPath, newPath);
+    if (move) this.state.moves[newPath] = { ...move, to: this.rel(targetAbs) };
+
+    const asset = this.assets.find((a) => a.path === relPath);
+    if (asset) {
+      asset.path = newPath;
+      asset.name = finalName;
+      asset.ext = path.extname(finalName).slice(1).toLowerCase();
+      asset.renamedFrom = asset.renamedFrom ?? relPath;
+    }
+
+    this.saveState();
+    return { from: relPath, to: newPath, name: finalName, collided: finalName !== name };
+  }
+
+  /** Move every path-keyed record from one path to another. */
+  rekeyState(from, to) {
+    for (const table of [this.state.decisions, this.state.opened, this.state.notes, this.state.moves]) {
+      if (Object.prototype.hasOwnProperty.call(table, from)) {
+        table[to] = table[from];
+        delete table[from];
+      }
+    }
   }
 
   setNote(relPath, note) {

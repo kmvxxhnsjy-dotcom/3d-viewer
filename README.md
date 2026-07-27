@@ -11,9 +11,19 @@ rather than by its filename.
 
 ```bash
 npm install
-npm start -- /path/to/your/library
-# then open http://127.0.0.1:4173
+npm start
+# open http://127.0.0.1:4173 and choose your folder
 ```
+
+Or skip the picker by naming the folder up front:
+
+```bash
+npm start -- "/Users/you/Downloads/Extracted copy"
+```
+
+Point it at the folder that *contains* your subfolders (`OBJECTS/`, `Disc 1/`,
+`TEXTURES/` …), not at one of them. You can switch folders later by clicking
+the path in the top bar.
 
 ## How triage works
 
@@ -22,7 +32,8 @@ npm start -- /path/to/your/library
 | **Keep** <kbd>K</kbd> | Marks the file reviewed. Nothing moves. |
 | **Remove** <kbd>X</kbd> | Moves the file to `<library>/_DELETE/<original/path>`. |
 | **Undecide** <kbd>U</kbd> | Clears the verdict. If it was removed, the file moves back. |
-| **Undo** <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Reverses the last decision, including the file move. |
+| **Undo** <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Reverses the last decision — one file or a whole bulk action. |
+| **Rename** <kbd>F2</kbd> | Renames the file on disk, keeping it in its folder. |
 
 Removed files keep their original folder structure inside `_DELETE/`, so once
 you're happy you can delete that one folder — or drag pieces of it back out.
@@ -69,17 +80,43 @@ Format detection reads magic bytes first and only falls back to the extension,
 because extensions in collections like this are frequently wrong. When the
 detected format disagrees with your catalog, the inspector says so.
 
-## Using your catalog
+Renaming keeps everything attached: the verdict, view count, note and any
+quarantine record follow the file to its new name, and a removed file renames
+inside `_DELETE/` and still restores to its original folder.
 
-If a `_ASSETS.json` sits in the library root (the format your cataloguer
-already emits — `{ "assets": [ … ] }`), it is loaded automatically and its
-metadata decorates the scan: category, collection, vertex counts, pixel
-dimensions, quality score, SHA-1 and duplicate groups. Disk is always the
-source of truth for *which files exist*; the catalog only adds detail.
+## Using your catalogs
+
+Drop either of these in the library root and they are picked up automatically.
+
+**`_ASSETS.json`** — `{ "assets": [ … ] }` from your cataloguer. Adds category,
+collection, vertex counts, pixel dimensions, quality score, SHA-1 and duplicate
+groups.
+
+Records are matched to files on **both** `path` and `source_path`. This matters:
+a catalog often describes the library as you intend to *reorganise* it
+(`MODELS/LAND/3DLAND.COB`) while the files still sit where they were extracted
+(`OBJECTS/LAND/3DLAND.COB`). Matching only on `path` would attach metadata to
+almost nothing. Each record is claimed by exactly one file, and the
+filename fallback only considers records no exact match already took — so a
+leftover file never inherits an unrelated file's metadata.
+
+**`_MANIFEST.csv`** — the extraction manifest, keyed by its `src` column, which
+is the on-disk path. This covers *every* file found during extraction, including
+the junk that never reached the asset catalog: catalog thumbnails, Mac resource
+forks, `.DS_Store`, surface-only objects. Its `bucket` and `note` columns become
+filters, so you can isolate everything already classified `_DELETABLE` and clear
+it in one action.
 
 With SHA-1s present, the inspector shows byte-identical copies of the selected
 file with a one-click **Remove the others**, and the list can be sorted by
 duplicate group.
+
+### Bulk removal
+
+Whenever the filters narrow the list, a **Remove all N** button appears next to
+the count and applies to the undecided files in view. It asks for confirmation,
+and a single <kbd>Ctrl</kbd>+<kbd>Z</kbd> reverses the entire batch. It is
+deliberately hidden when nothing is filtered, so it can never mean "everything".
 
 ## Development
 
@@ -90,8 +127,19 @@ npm start -- /tmp/sample-library            # serve it
 npm run smoke -- /tmp/sample-library        # drive the real UI in Chromium
 ```
 
-`npm run smoke` needs a Chromium; set `CHROMIUM_PATH` to use one you already
-have instead of `npx playwright install`.
+To test at realistic scale, rebuild a stand-in for a real library from its own
+manifest — files are created at their true `src` paths, with valid format bytes
+wherever a fixture exists:
+
+```bash
+node scripts/make-replica.js _MANIFEST.csv /tmp/replica _ASSETS.json
+npm start -- /tmp/replica
+node scripts/scale-test.js /tmp/replica     # ~17k files: virtualisation, facets, rename
+node scripts/picker-test.js /tmp/replica    # the no-arguments startup path
+```
+
+These need a Chromium; set `CHROMIUM_PATH` to use one you already have instead
+of `npx playwright install`.
 
 ### Layout
 
