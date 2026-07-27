@@ -10,7 +10,11 @@
     "start": "node server/index.js",
     "test": "node --test \"test/*.test.js\"",
     "sample": "node scripts/make-sample-library.js",
-    "smoke": "node scripts/smoke.js"
+    "replica": "node scripts/make-replica.js",
+    "smoke": "node scripts/smoke.js",
+    "scale": "node scripts/scale-test.js",
+    "qa": "node scripts/qa-test.js",
+    "picker-test": "node scripts/picker-test.js"
   },
   "dependencies": {
     "three": "^0.169.0"

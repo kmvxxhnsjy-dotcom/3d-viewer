@@ -546,15 +546,17 @@ function updateCounts() {
   }
   const decided = keep + remove;
 
-  dom.progressKeep.style.width = `${(keep / total) * 100}%`;
-  dom.progressRemove.style.width = `${(remove / total) * 100}%`;
+  // An empty library would otherwise produce `width: NaN%`.
+  const pct = (n) => (total > 0 ? (n / total) * 100 : 0);
+  dom.progressKeep.style.width = `${pct(keep)}%`;
+  dom.progressRemove.style.width = `${pct(remove)}%`;
   dom.progressLabel.textContent =
     `${decided.toLocaleString()} / ${total.toLocaleString()} decided · ` +
     `${keep.toLocaleString()} keep · ${remove.toLocaleString()} remove`;
 
   dom.listCount.textContent =
     state.filtered.length === total
-      ? `${total.toLocaleString()} files`
+      ? `${total.toLocaleString()} file${total === 1 ? '' : 's'}`
       : `${state.filtered.length.toLocaleString()} of ${total.toLocaleString()}`;
 
   // Bulk removal is offered only for a genuinely narrowed selection — never
@@ -1045,6 +1047,10 @@ function bindEvents() {
 }
 
 function onKeyDown(event) {
+  // The picker is a modal step over the workspace; triage keys must not reach
+  // through it and act on whatever was selected before.
+  if (!dom.picker.hidden) return;
+
   const typing =
     event.target instanceof HTMLInputElement ||
     event.target instanceof HTMLTextAreaElement ||
@@ -1065,13 +1071,18 @@ function onKeyDown(event) {
     return;
   }
 
-  if (typing) return;
-
+  // Undo is deliberately global. Reversing a file move — possibly thousands of
+  // them — matters more than a text-field's own undo, and focus is often left
+  // in the search box. The one exception is an open rename, where undoing the
+  // text you are editing is what you actually mean.
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+    if (event.target === dom.renameInput) return;
     event.preventDefault();
     undoLast();
     return;
   }
+
+  if (typing) return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
 
   switch (event.key) {

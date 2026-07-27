@@ -132,11 +132,15 @@ manifest — files are created at their true `src` paths, with valid format byte
 wherever a fixture exists:
 
 ```bash
-node scripts/make-replica.js _MANIFEST.csv /tmp/replica _ASSETS.json
+npm run replica -- _MANIFEST.csv /tmp/replica _ASSETS.json
 npm start -- /tmp/replica
-node scripts/scale-test.js /tmp/replica     # ~17k files: virtualisation, facets, rename
-node scripts/picker-test.js /tmp/replica    # the no-arguments startup path
+npm run scale -- /tmp/replica         # ~17k files: virtualisation, facets, rename
+npm run qa -- /tmp/replica            # bulk removal, undo, GPU churn, empty files
+npm run picker-test -- /tmp/replica   # the no-arguments startup path
 ```
+
+Each suite mutates the tree it runs against (that is the point — the file moves
+are what's being checked), so rebuild the replica between runs.
 
 These need a Chromium; set `CHROMIUM_PATH` to use one you already have instead
 of `npx playwright install`.

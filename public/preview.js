@@ -63,6 +63,22 @@ export class Preview {
     const hud = [`${format.label}`, formatBytes(buffer.byteLength)];
     let notice = format.note ? { level: 'warn', text: format.note } : null;
 
+    // Empty files are common in collections extracted from Mac media, where
+    // the resource fork held the data. Say so plainly rather than letting a
+    // decoder fail on nothing.
+    if (buffer.byteLength === 0) {
+      this.showEmpty(format);
+      this.paintHud(['empty file', '0 B']);
+      return {
+        format,
+        hud: ['empty file'],
+        notice: {
+          level: 'warn',
+          text: 'This file is 0 bytes. On collections copied from Mac media this usually means the resource fork was lost during extraction — there is nothing left to recover.',
+        },
+      };
+    }
+
     try {
       const outcome = await this.dispatch(format, asset, buffer);
       // A newer render started while this one was decoding; discard the result.
@@ -75,16 +91,41 @@ export class Preview {
       notice = { level: 'error', text: err.message };
     }
 
+    this.paintHud(hud);
+    return { format, hud, notice };
+  }
+
+  paintHud(items) {
     this.hudEl.replaceChildren(
-      ...hud.filter(Boolean).map((text) => {
+      ...items.filter(Boolean).map((text) => {
         const pill = document.createElement('span');
         pill.className = 'hud__pill';
         pill.textContent = text;
         return pill;
       })
     );
+  }
 
-    return { format, hud, notice };
+  showEmpty(format) {
+    const wrap = document.createElement('div');
+    wrap.className = 'preview-blank';
+
+    const icon = document.createElement('div');
+    icon.className = 'preview-blank__icon';
+    icon.textContent = '∅';
+
+    const title = document.createElement('p');
+    title.className = 'preview-blank__title';
+    title.textContent = 'Empty file';
+
+    const body = document.createElement('p');
+    body.className = 'preview-blank__body';
+    body.textContent = `0 bytes on disk — nothing to show, whatever the ${
+      format.ext ? `.${format.ext} ` : ''
+    }extension claims.`;
+
+    wrap.append(icon, title, body);
+    this.overlayEl.replaceChildren(wrap);
   }
 
   async dispatch(format, asset, buffer) {

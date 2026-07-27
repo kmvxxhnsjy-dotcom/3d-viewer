@@ -441,6 +441,9 @@ export class Library {
     await moveFile(from, target);
     delete this.state.moves[relPath];
     await pruneEmptyDirs(path.dirname(from), this.deleteRoot);
+    // Once the last quarantined file is restored, take the folder away too, so
+    // an empty _DELETE doesn't imply there is something in there.
+    await fs.rmdir(this.deleteRoot).catch(() => {});
     return { restoredTo: this.rel(target) };
   }
 
