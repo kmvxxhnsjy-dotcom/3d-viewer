@@ -1,0 +1,5 @@
+node_modules/
+sample-library/
+.asset-triage/
+*.log
+.DS_Store

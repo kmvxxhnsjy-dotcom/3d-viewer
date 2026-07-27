@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Asset Library Manager</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>&#128230;</text></svg>"
+    />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/vendor/three/build/three.module.js",
+          "three/addons/": "/vendor/three/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app" class="app" hidden>
+      <header class="topbar">
+        <div class="topbar__brand">
+          <span class="topbar__title">Asset Library</span>
+          <span class="topbar__root" id="library-root" title=""></span>
+        </div>
+
+        <div class="topbar__search">
+          <input
+            type="search"
+            id="search"
+            placeholder="Search name, folder, category, collection…"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <kbd class="topbar__hint">/</kbd>
+        </div>
+
+        <div class="progress" id="progress">
+          <div class="progress__bar">
+            <span class="progress__fill progress__fill--keep" id="progress-keep"></span>
+            <span class="progress__fill progress__fill--remove" id="progress-remove"></span>
+          </div>
+          <div class="progress__label" id="progress-label"></div>
+        </div>
+
+        <div class="topbar__actions">
+          <button type="button" id="btn-shortcuts" class="btn btn--ghost" title="Keyboard shortcuts">?</button>
+          <button type="button" id="btn-rescan" class="btn btn--ghost">Rescan</button>
+          <a href="/api/export.csv" class="btn btn--ghost" download>Export CSV</a>
+        </div>
+      </header>
+
+      <aside class="sidebar">
+        <nav class="filters" id="filters">
+          <section class="filters__group">
+            <h2 class="filters__title">Status</h2>
+            <div class="chips" id="filter-status"></div>
+          </section>
+          <section class="filters__group">
+            <h2 class="filters__title">Viewed</h2>
+            <div class="chips" id="filter-viewed"></div>
+          </section>
+          <section class="filters__group">
+            <h2 class="filters__title">Type</h2>
+            <div class="chips" id="filter-group"></div>
+          </section>
+          <section class="filters__group">
+            <h2 class="filters__title" id="facet-title-format">Format</h2>
+            <div class="facet" id="filter-format"></div>
+          </section>
+          <section class="filters__group">
+            <h2 class="filters__title">Folder</h2>
+            <div class="facet" id="filter-folder"></div>
+          </section>
+          <section class="filters__group">
+            <h2 class="filters__title">Collection</h2>
+            <div class="facet" id="filter-collection"></div>
+          </section>
+        </nav>
+      </aside>
+
+      <main class="list">
+        <div class="list__head">
+          <span id="list-count" class="list__count"></span>
+          <div class="list__tools">
+            <label class="toggle">
+              <input type="checkbox" id="opt-advance" checked />
+              <span>Auto-advance</span>
+            </label>
+            <select id="sort" class="select" aria-label="Sort order">
+              <option value="path">Path</option>
+              <option value="name">Name</option>
+              <option value="size-desc">Largest first</option>
+              <option value="size-asc">Smallest first</option>
+              <option value="quality-desc">Quality score</option>
+              <option value="dupes">Duplicate groups</option>
+            </select>
+          </div>
+        </div>
+        <div class="list__scroll" id="list-scroll" tabindex="0">
+          <div class="list__sizer" id="list-sizer"></div>
+          <div class="list__rows" id="list-rows"></div>
+        </div>
+        <div class="list__empty" id="list-empty" hidden>Nothing matches these filters.</div>
+      </main>
+
+      <section class="stage">
+        <div class="stage__canvas" id="stage-canvas"></div>
+        <div class="stage__overlay" id="stage-overlay"></div>
+        <div class="stage__hud" id="stage-hud"></div>
+      </section>
+
+      <section class="inspector">
+        <div class="inspector__scroll">
+          <h2 class="inspector__name" id="detail-name">No file selected</h2>
+          <p class="inspector__path" id="detail-path"></p>
+          <div class="badges" id="detail-badges"></div>
+          <dl class="facts" id="detail-facts"></dl>
+          <div class="notice" id="detail-notice" hidden></div>
+          <div class="dupes" id="detail-dupes" hidden></div>
+          <label class="note">
+            <span>Note</span>
+            <textarea id="detail-note" rows="2" placeholder="Optional note…"></textarea>
+          </label>
+        </div>
+
+        <div class="verdict">
+          <button type="button" class="btn btn--keep" id="btn-keep">
+            Keep <kbd>K</kbd>
+          </button>
+          <button type="button" class="btn btn--remove" id="btn-remove">
+            Remove <kbd>X</kbd>
+          </button>
+          <button type="button" class="btn btn--ghost btn--wide" id="btn-clear">
+            Undecide <kbd>U</kbd>
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div class="boot" id="boot">
+      <div class="boot__inner">
+        <div class="boot__spinner"></div>
+        <p id="boot-message">Loading library…</p>
+      </div>
+    </div>
+
+    <dialog class="shortcuts" id="shortcuts">
+      <h2>Keyboard</h2>
+      <table>
+        <tbody>
+          <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Move through the list</td></tr>
+          <tr><td><kbd>Enter</kbd></td><td>Open / reload the selected file</td></tr>
+          <tr><td><kbd>K</kbd></td><td>Keep</td></tr>
+          <tr><td><kbd>X</kbd> <kbd>Del</kbd></td><td>Remove — moves to <code>_DELETE/</code></td></tr>
+          <tr><td><kbd>U</kbd></td><td>Undecide (restores a removed file)</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Undo the last decision</td></tr>
+          <tr><td><kbd>N</kbd></td><td>Jump to the next undecided file</td></tr>
+          <tr><td><kbd>/</kbd></td><td>Focus search</td></tr>
+          <tr><td><kbd>R</kbd></td><td>Reset the 3D camera</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>Close this dialog / clear search focus</td></tr>
+        </tbody>
+      </table>
+      <button type="button" class="btn" id="shortcuts-close">Close</button>
+    </dialog>
+
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "name": "asset-library-manager",
+  "version": "1.0.0",
+  "description": "Load a local 3D asset library, preview every file, and triage it into Keep / Remove.",
+  "type": "module",
+  "bin": {
+    "asset-triage": "server/index.js"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test \"test/*.test.js\"",
+    "sample": "node scripts/make-sample-library.js",
+    "smoke": "node scripts/smoke.js"
+  },
+  "dependencies": {
+    "three": "^0.169.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "playwright": "^1.62.0"
+  }
+}
